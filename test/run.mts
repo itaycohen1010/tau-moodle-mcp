@@ -72,6 +72,7 @@ process.env.MCP_SECRET = SECRET;
 process.env.ALLOW_HTTP_FOR_TESTS = "1";
 
 const { POST, GET } = await import("../app/mcp/[secret]/route");
+const home = await import("../app/route");
 
 let nextId = 1;
 async function rpc(method: string, params: unknown = {}, secret = SECRET) {
@@ -165,6 +166,39 @@ await check("bad token gives a clear error", async () => {
   const r = await call("list_courses");
   process.env.MOODLE_TOKEN = TOKEN;
   assert.ok(r.isError && r.text.includes("invalidtoken"), r.text);
+});
+
+await check("browser GET with the right secret checks Moodle", async () => {
+  const res = await GET(new Request(`http://localhost/mcp/${SECRET}`, { headers: { accept: "text/html" } }), { params: Promise.resolve({ secret: SECRET }) });
+  const html = await res.text();
+  assert.ok(res.status === 200 && html.includes("הקונקטור עובד") && html.includes("Test Student"), html);
+  assert.ok(!html.includes(TOKEN) && !html.includes(SECRET));
+});
+await check("browser GET with a wrong secret explains the mismatch", async () => {
+  const res = await GET(new Request("http://localhost/mcp/nope", { headers: { accept: "text/html" } }), { params: Promise.resolve({ secret: "nope" }) });
+  const html = await res.text();
+  assert.ok(res.status === 404 && html.includes("לא זהה"), html);
+});
+await check("secret with stray spaces in Vercel still matches", async () => {
+  process.env.MCP_SECRET = `  ${SECRET}\n`;
+  const r = await rpc("tools/list");
+  process.env.MCP_SECRET = SECRET;
+  assert.equal(r.status, 200);
+});
+await check("short MCP_SECRET is reported on the home page", async () => {
+  process.env.MCP_SECRET = "short";
+  const html = await home.GET().text();
+  process.env.MCP_SECRET = SECRET;
+  assert.ok(html.includes("קצר מדי") && !html.includes(TOKEN), html);
+});
+await check("POST without the full Accept header still works", async () => {
+  const req = new Request(`http://localhost/mcp/${SECRET}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 999, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }),
+  });
+  const res = await POST(req, { params: Promise.resolve({ secret: SECRET }) });
+  assert.equal(res.status, 200);
 });
 
 fake.close();
