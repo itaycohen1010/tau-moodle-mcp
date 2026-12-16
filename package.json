@@ -1,0 +1,32 @@
+{
+  "name": "tau-moodle-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read-only MCP server for Tel Aviv University Moodle, deployed on Vercel",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx test/run.mts"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "jszip": "^3.10.1",
+    "mammoth": "^1.13.1",
+    "next": "^16.5.2",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "unpdf": "^3.1.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.9.0",
+    "@types/react": "^19.0.0"
+  }
+}
