@@ -269,6 +269,8 @@ await check("helpers: private addresses, Drive links, HTML links", async () => {
   assert.equal(htmlToText('<p>See <a href="https://x.org/notes.pdf">notes</a></p>'), "See notes (https://x.org/notes.pdf)");
   assert.equal(htmlToText('<a href="lec_02.pdf">Lecture 2</a>', "https://x.org/la/index.html"), "Lecture 2 (https://x.org/la/lec_02.pdf)");
   assert.equal(htmlToText('<a href="lec_02.pdf">Lecture 2</a>'), "Lecture 2");
+  assert.equal(htmlToText(`<a href="javascript:change_tab('assignments')">Assignments</a>`, "https://x.org/py/"), 'Assignments (tab "assignments", probably at https://x.org/py/assignments.html)');
+  assert.equal(htmlToText('<a href="javascript:void(0)">menu</a> &middot; &times;<!-- old -->', "https://x.org/py/"), "menu · ×");
 });
 await check("read_file spells out relative links on an external page", async () => {
   const r = await call("read_file", { file_url: `http://127.0.0.1:${port}/external/course/assignments/` });

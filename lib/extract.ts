@@ -4,6 +4,16 @@
 function linkTarget(href: string, baseUrl?: string): string | undefined {
   const target = decodeEntities(href.trim());
   if (/^(https?:|mailto:)/i.test(target)) return target;
+  // Menus such as javascript:change_tab('assignments') load each tab from its own file next to the page.
+  const tab = target.match(/^javascript:\s*[\w$.]+\(\s*['"]([\w-]+)['"]\s*\);?$/i);
+  if (tab && baseUrl) {
+    try {
+      const guess = new URL(`${tab[1]}.html`, baseUrl);
+      if (guess.protocol === "https:" || guess.protocol === "http:") return `tab "${tab[1]}", probably at ${guess.toString()}`;
+    } catch {
+      return undefined;
+    }
+  }
   if (!baseUrl || !target || target.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(target)) return undefined;
   try {
     const resolved = new URL(target, baseUrl);
@@ -19,6 +29,7 @@ export function htmlToText(html: string | null | undefined, baseUrl?: string): s
   if (!html) return "";
   let s = html
     .replace(/<(script|style)[\s\S]*?<\/\1>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<li[^>]*>/gi, "\n- ")
     .replace(/<\/(p|div|h[1-6]|tr|li|ul|ol|table|blockquote|pre)>/gi, "\n")
@@ -41,7 +52,7 @@ export function htmlToText(html: string | null | undefined, baseUrl?: string): s
 }
 
 function decodeEntities(s: string): string {
-  const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—", hellip: "…" };
+  const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—", hellip: "…", middot: "·", times: "×", bull: "•", laquo: "«", raquo: "»", rarr: "→", larr: "←", copy: "©", deg: "°", plusmn: "±", minus: "−" };
   return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, code: string) => {
     if (code[0] === "#") {
       const n = code[1].toLowerCase() === "x" ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
