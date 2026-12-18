@@ -6,6 +6,16 @@ import assert from "node:assert/strict";
 const SECRET = "test-secret-0123456789abcdefghij";
 const TOKEN = "fake-token-for-tests";
 
+// A one-page PDF with the text "Lecture one: vector spaces".
+const SAMPLE_PDF = Buffer.from(
+  "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n" +
+  "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 100]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n" +
+  "4 0 obj<</Length 52>>stream\nBT /F1 12 Tf 10 50 Td (Lecture one: vector spaces) Tj ET\nendstream endobj\n" +
+  "5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n",
+  "latin1",
+);
+let sawFilterSetting = false;
+
 const fake = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
   const send = (body: unknown, type = "application/json") => {
@@ -16,6 +26,7 @@ const fake = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const p = new URLSearchParams(raw);
+    if (p.get("moodlewssettingfilter") === "true") sawFilterSetting = true;
     if (p.get("wstoken") !== TOKEN) return send({ exception: "x", errorcode: "invalidtoken", message: "Invalid token" });
     const base = `http://localhost:${(fake.address() as AddressInfo).port}/2026`;
     switch (p.get("wsfunction")) {
@@ -55,6 +66,20 @@ const fake = createServer(async (req, res) => {
       default:
         return send({ exception: "x", errorcode: "notimplemented", message: p.get("wsfunction") });
     }
+  }
+  if (url.pathname === "/external/lec_01.pdf") {
+    res.setHeader("content-type", "application/pdf");
+    return res.end(SAMPLE_PDF);
+  }
+  if (url.pathname === "/external/moved") {
+    res.statusCode = 302;
+    res.setHeader("location", "/external/lec_01.pdf");
+    return res.end();
+  }
+  if (url.pathname === "/external/private") {
+    res.statusCode = 302;
+    res.setHeader("location", "/login?next=/x.pdf");
+    return res.end();
   }
   if (url.pathname.startsWith("/2026/webservice/pluginfile.php/")) {
     if (url.searchParams.get("token") !== TOKEN) return send({ error: "Invalid token" });
@@ -133,9 +158,10 @@ await check("read_file reads a course file", async () => {
   const r = await call("read_file", { file_url: `http://localhost:${port}/2026/pluginfile.php/1/mod_resource/content/1/lecture1.py` });
   assert.ok(r.text.includes("hello mechanics"), r.text);
 });
-await check("read_file refuses another host", async () => {
-  const r = await call("read_file", { file_url: "https://evil.example/2026/webservice/pluginfile.php/1/x.pdf" });
-  assert.ok(r.isError && r.text.includes("Only files from this Moodle site"), r.text);
+await check("read_file never sends the token to another host", async () => {
+  // Same path as a real Moodle file, but on a different host: fetched as an external link, without the token.
+  const r = await call("read_file", { file_url: `http://127.0.0.1:${port}/2026/webservice/pluginfile.php/1/mod_resource/content/1/lecture1.py` });
+  assert.ok(!r.text.includes("hello mechanics") && r.text.includes("Invalid token"), r.text);
 });
 await check("read_file refuses non-file paths on Moodle", async () => {
   const r = await call("read_file", { file_url: `http://localhost:${port}/2026/webservice/rest/server.php` });
@@ -199,6 +225,38 @@ await check("POST without the full Accept header still works", async () => {
   });
   const res = await POST(req, { params: Promise.resolve({ secret: SECRET }) });
   assert.equal(res.status, 200);
+});
+
+await check("Moodle calls ask for filtered text", async () => {
+  assert.ok(sawFilterSetting);
+});
+await check("read_file reads an external PDF without sending the token", async () => {
+  const r = await call("read_file", { file_url: `http://127.0.0.1:${port}/external/lec_01.pdf` });
+  assert.ok(!r.isError && r.text.includes("vector spaces"), r.text);
+});
+await check("read_file follows a redirect on an external site", async () => {
+  const r = await call("read_file", { file_url: `http://127.0.0.1:${port}/external/moved` });
+  assert.ok(!r.isError && r.text.includes("vector spaces"), r.text);
+});
+await check("read_file stops at a sign-in redirect", async () => {
+  const r = await call("read_file", { file_url: `http://127.0.0.1:${port}/external/private` });
+  assert.ok(r.isError && r.text.includes("sign-in"), r.text);
+});
+await check("read_file explains SharePoint links need a sign-in", async () => {
+  const r = await call("read_file", { file_url: "https://tauex-my.sharepoint.com/:f:/g/personal/x/abc" });
+  assert.ok(r.isError && r.text.includes("sign-in"), r.text);
+});
+await check("helpers: private addresses, Drive links, HTML links", async () => {
+  const ext = await import("../lib/external");
+  const { htmlToText } = await import("../lib/extract");
+  for (const ip of ["127.0.0.1", "10.1.2.3", "169.254.169.254", "192.168.0.1", "172.20.0.1", "::1", "fd00::1", "::ffff:10.0.0.1"]) assert.ok(ext.isPrivateAddress(ip), ip);
+  for (const ip of ["8.8.8.8", "132.66.1.1", "2606:4700::1111"]) assert.ok(!ext.isPrivateAddress(ip), ip);
+  assert.equal(ext.directDownloadUrl(new URL("https://drive.google.com/file/d/ABC123/view?usp=sharing")).toString(), "https://drive.google.com/uc?export=download&id=ABC123");
+  assert.equal(htmlToText('<p>See <a href="https://x.org/notes.pdf">notes</a></p>'), "See notes (https://x.org/notes.pdf)");
+});
+await check("external private-network links are refused outside tests", async () => {
+  const ext = await import("../lib/external");
+  await assert.rejects(ext.downloadExternal("http://127.0.0.1:1/x.pdf", 1000), /private network/);
 });
 
 fake.close();

@@ -70,6 +70,10 @@ export class Moodle {
     body.set("wstoken", this.config.token);
     body.set("wsfunction", wsfunction);
     body.set("moodlewsrestformat", "json");
+    // Apply the site's text filters (e.g. one language instead of Hebrew+English glued together)
+    // and give embedded file links in the web-service form that read_file accepts.
+    body.set("moodlewssettingfilter", "true");
+    body.set("moodlewssettingfileurl", "true");
     flatten(params, "", body);
 
     let res: Response;
@@ -117,6 +121,14 @@ export class Moodle {
    * Accepts only file links that live on this Moodle site's pluginfile endpoints,
    * so the token can never be sent to another host. Returns the web-service form of the link.
    */
+  isMoodleHost(input: string): boolean {
+    try {
+      return new URL(input).origin === new URL(this.config.baseUrl).origin;
+    } catch {
+      return false;
+    }
+  }
+
   normalizeFileUrl(input: string): URL {
     let url: URL;
     try {
@@ -181,7 +193,7 @@ export class Moodle {
   }
 }
 
-async function readLimited(res: Response, maxBytes: number): Promise<Uint8Array> {
+export async function readLimited(res: Response, maxBytes: number): Promise<Uint8Array> {
   if (!res.body) return new Uint8Array(await res.arrayBuffer());
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];

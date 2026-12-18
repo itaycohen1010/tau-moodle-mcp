@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { Moodle, MoodleError } from "./moodle";
 import { extract, htmlToText, page, truncate } from "./extract";
+import { downloadExternal } from "./external";
 
 const MAX_FILE_BYTES = 25_000_000;
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
@@ -128,7 +129,7 @@ export function buildServer(moodle: Moodle): McpServer {
     "get_course_contents",
     {
       title: "Course contents",
-      description: "Shows a course's sections (weeks/topics) with every activity and resource in them: lectures, exercises, assignments, pages, folders and links. File entries include a file_url to pass to read_file.",
+      description: "Shows a course's sections (weeks/topics) with every activity and resource in them: lectures, exercises, assignments, pages, folders and links. File entries include a file_url, and link activities include external_links; both can be passed to read_file. Assignment files (the exercise sheet itself) are listed by list_assignments.",
       inputSchema: {
         course_id: z.number().int().describe("Course id from list_courses."),
         section_number: z.number().int().optional().describe("Only this section (0 is the general section at the top)."),
@@ -160,9 +161,9 @@ export function buildServer(moodle: Moodle): McpServer {
     {
       title: "Read a Moodle file",
       description:
-        "Downloads a file from this Moodle site and returns its text: PDF, Word (docx), PowerPoint (pptx), Jupyter notebooks, Python and other code or text files, and HTML pages. Small images come back as images. Long files come in parts; use offset to read on. Only Moodle file links (file_url from the other tools) are accepted.",
+        "Downloads a course file and returns its text: PDF, Word (docx), PowerPoint (pptx), Jupyter notebooks, Python and other code or text files, and HTML pages. Small images come back as images. Long files come in parts; use offset to read on. Accepts a file_url from this Moodle site, or an external link that a course points to (external_links, or a link inside a description or page), such as lecture notes on a lecturer's own website or a public Google Drive file. Links that need a sign-in (SharePoint, OneDrive, Panopto) can't be read.",
       inputSchema: {
-        file_url: z.string().describe("A file_url returned by get_course_contents, list_assignments, read_forums or search_files."),
+        file_url: z.string().describe("A file_url or external link returned by get_course_contents, list_assignments, read_forums or search_files."),
         offset: z.number().int().min(0).optional().describe("Character offset to start from, for reading a long file in parts."),
         max_chars: z.number().int().min(1000).max(100_000).optional().describe("How many characters to return (default 40000)."),
       },
@@ -170,7 +171,9 @@ export function buildServer(moodle: Moodle): McpServer {
     },
     async ({ file_url, offset, max_chars }) => {
       try {
-        const file = await moodle.downloadFile(file_url, MAX_FILE_BYTES);
+        const file = moodle.isMoodleHost(file_url)
+          ? await moodle.downloadFile(file_url, MAX_FILE_BYTES)
+          : await downloadExternal(file_url, MAX_FILE_BYTES, { allowPrivate: process.env.ALLOW_HTTP_FOR_TESTS === "1" });
         const result = await extract(file.bytes, file.filename, file.contentType);
         if (result.kind === "image") {
           return { content: [{ type: "image" as const, data: result.base64, mimeType: result.mimeType }] };
@@ -366,7 +369,8 @@ export function buildServer(moodle: Moodle): McpServer {
               const modText = `${s.name} ${mod.name}`;
               const fileHits = files.filter((f) => matches(`${modText} ${f.filename}`));
               if (fileHits.length || matches(modText)) {
-                hits.push(compact({ course: c.fullname, course_id: c.id, section: s.name, item: mod.name, type: mod.modname, page_url: mod.url, files: (fileHits.length ? fileHits : files).slice(0, 10).map(fileEntry) }));
+                const links = (mod.contents ?? []).filter((f) => f.type === "url").map((f) => f.fileurl).filter(Boolean);
+                hits.push(compact({ course: c.fullname, course_id: c.id, section: s.name, item: mod.name, type: mod.modname, page_url: mod.url, files: (fileHits.length ? fileHits : files).slice(0, 10).map(fileEntry), external_links: links }));
               }
             }
           }

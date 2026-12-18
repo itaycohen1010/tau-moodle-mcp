@@ -9,6 +9,13 @@ export function htmlToText(html: string | null | undefined): string {
     .replace(/<\/(p|div|h[1-6]|tr|li|ul|ol|table|blockquote|pre)>/gi, "\n")
     .replace(/<\/t[dh]>/gi, "\t")
     .replace(/<img[^>]*alt="([^"]*)"[^>]*>/gi, " [image: $1] ")
+    // Keep link targets, so files linked from labels, pages and messages stay reachable.
+    .replace(/<a\b[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
+      const label = inner.replace(/<[^>]+>/g, "").trim();
+      const target = href.trim();
+      if (!/^(https?:|mailto:)/i.test(target)) return label;
+      return label && label !== target ? `${label} (${target})` : target;
+    })
     .replace(/<[^>]+>/g, "");
   s = decodeEntities(s);
   return s
