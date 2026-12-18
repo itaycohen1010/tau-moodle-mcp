@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { configFromEnv, Moodle, MoodleError } from "../../../lib/moodle";
 import { buildServer } from "../../../lib/server";
+import { publicOrigin } from "../../../lib/links";
 import { checkSecret, envLines, page, wantsHtml, type SecretCheck } from "../../../lib/status";
 
 export const runtime = "nodejs";
@@ -62,7 +63,7 @@ export async function POST(req: Request, ctx: Ctx): Promise<Response> {
     return rpcError(500, err instanceof MoodleError ? err.message : "Server setup error.");
   }
 
-  const server = buildServer(moodle);
+  const server = buildServer(moodle, { publicOrigin: publicOrigin(req) });
   // Stateless: a fresh server and transport for every request.
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);

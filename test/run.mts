@@ -153,10 +153,10 @@ await check("initialize", async () => {
   assert.equal(r.status, 200);
   assert.equal((r.body as any).result.serverInfo.name, "tau-moodle");
 });
-await check("tools/list has 8 read-only tools", async () => {
+await check("tools/list has 9 read-only tools", async () => {
   const r = await rpc("tools/list");
   const tools = (r.body as any).result.tools as { name: string; annotations?: { readOnlyHint?: boolean } }[];
-  assert.deepEqual(tools.map((t) => t.name).sort(), ["get_course_contents", "get_grades", "list_assignments", "list_courses", "read_file", "read_forums", "search_files", "upcoming_deadlines"]);
+  assert.deepEqual(tools.map((t) => t.name).sort(), ["download_file", "get_course_contents", "get_grades", "list_assignments", "list_courses", "read_file", "read_forums", "search_files", "upcoming_deadlines"]);
   assert.ok(tools.every((t) => t.annotations?.readOnlyHint === true));
 });
 await check("list_courses hides old courses", async () => {
@@ -264,7 +264,7 @@ await check("helpers: private addresses, Drive links, HTML links", async () => {
   const ext = await import("../lib/external");
   const { htmlToText } = await import("../lib/extract");
   for (const ip of ["127.0.0.1", "10.1.2.3", "169.254.169.254", "192.168.0.1", "172.20.0.1", "::1", "fd00::1", "::ffff:10.0.0.1"]) assert.ok(ext.isPrivateAddress(ip), ip);
-  for (const ip of ["8.8.8.8", "132.66.1.1", "2606:4700::1111"]) assert.ok(!ext.isPrivateAddress(ip), ip);
+  for (const ip of ["9.8.8.8", "132.66.1.1", "2606:4700::1111"]) assert.ok(!ext.isPrivateAddress(ip), ip);
   assert.equal(ext.directDownloadUrl(new URL("https://drive.google.com/file/d/ABC123/view?usp=sharing")).toString(), "https://drive.google.com/uc?export=download&id=ABC123");
   assert.equal(htmlToText('<p>See <a href="https://x.org/notes.pdf">notes</a></p>'), "See notes (https://x.org/notes.pdf)");
   assert.equal(htmlToText('<a href="lec_02.pdf">Lecture 2</a>', "https://x.org/la/index.html"), "Lecture 2 (https://x.org/la/lec_02.pdf)");
@@ -282,6 +282,45 @@ await check("read_file reads the files inside a zip", async () => {
   assert.ok(r.text.includes("Lecture one: vector spaces"), r.text);
   assert.ok(r.text.includes("def add(a, b)"), r.text);
   assert.ok(r.text.includes("1 file(s) inside") && !r.text.includes("__MACOSX"), r.text);
+});
+const download = await import("../app/download/[name]/route");
+async function rawCall(name: string, args: Record<string, unknown>) {
+  const { body } = await rpc("tools/call", { name, arguments: args });
+  return (body as { result: { content: { type: string; text?: string; resource?: { blob: string; mimeType: string } }[]; isError?: boolean } }).result;
+}
+await check("download_file gives a working link without the token", async () => {
+  const r = await rawCall("download_file", { file_url: `http://127.0.0.1:${port}/external/lec_01.pdf` });
+  const info = JSON.parse(r.content[0].text!);
+  assert.ok(info.download_url.startsWith("http://localhost/download/lec_01.pdf?p="), info.download_url);
+  assert.ok(!info.download_url.includes(TOKEN) && !Buffer.from(new URL(info.download_url).searchParams.get("p")!, "base64url").toString().includes(TOKEN));
+  const res = await download.GET(new Request(info.download_url));
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-disposition")!, /attachment; filename="lec_01.pdf"/);
+  assert.equal(res.headers.get("content-type"), "application/pdf");
+  assert.ok(Buffer.from(await res.arrayBuffer()).equals(SAMPLE_PDF));
+});
+await check("download link fetches Moodle files with the token on the server side", async () => {
+  const r = await rawCall("download_file", { file_url: `http://localhost:${port}/2026/webservice/pluginfile.php/1/mod_resource/content/1/lecture1.py` });
+  const info = JSON.parse(r.content[0].text!);
+  assert.ok(!info.download_url.includes(TOKEN));
+  const res = await download.GET(new Request(info.download_url));
+  assert.equal(await res.text(), "print('hello mechanics')\n");
+});
+await check("download_file can return the file itself", async () => {
+  const r = await rawCall("download_file", { file_url: `http://127.0.0.1:${port}/external/lec_01.pdf`, include_file: true });
+  const res = r.content.find((c) => c.type === "resource")!.resource!;
+  assert.equal(res.mimeType, "application/pdf");
+  assert.ok(Buffer.from(res.blob, "base64").equals(SAMPLE_PDF));
+});
+await check("tampered or expired download links are refused", async () => {
+  const links = await import("../lib/links");
+  const good = new URL(links.makeDownloadLink("http://localhost", `http://127.0.0.1:${port}/external/lec_01.pdf`, "a.pdf").url);
+  const other = Buffer.from(JSON.stringify({ u: "http://127.0.0.1:1/x", e: 9e9 })).toString("base64url");
+  const tampered = new URL(good); tampered.searchParams.set("p", other);
+  assert.equal((await download.GET(new Request(tampered.toString()))).status, 403);
+  const old = new URL(links.makeDownloadLink("http://localhost", `http://127.0.0.1:${port}/external/lec_01.pdf`, "a.pdf", Date.now() - 2 * 3600_000).url);
+  assert.equal((await download.GET(new Request(old.toString()))).status, 410);
+  assert.equal((await download.GET(new Request("http://localhost/download/a.pdf"))).status, 403);
 });
 await check("external private-network links are refused outside tests", async () => {
   const ext = await import("../lib/external");

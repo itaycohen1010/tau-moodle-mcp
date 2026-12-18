@@ -3,8 +3,10 @@ import { z } from "zod";
 import { Moodle, MoodleError } from "./moodle";
 import { extract, htmlToText, page, truncate } from "./extract";
 import { downloadExternal } from "./external";
+import { LINK_TTL_SECONDS, makeDownloadLink } from "./links";
 
 const MAX_FILE_BYTES = 25_000_000;
+const MAX_INLINE_FILE_BYTES = 5_000_000;
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 
 // ---- Moodle response shapes (only the fields used here) ----
@@ -91,7 +93,7 @@ async function inBatches<T, R>(items: T[], size: number, fn: (item: T) => Promis
 }
 
 // ---- server ----
-export function buildServer(moodle: Moodle): McpServer {
+export function buildServer(moodle: Moodle, opts: { publicOrigin?: string } = {}): McpServer {
   const server = new McpServer(
     { name: "tau-moodle", version: "0.1.0" },
     {
@@ -183,6 +185,49 @@ export function buildServer(moodle: Moodle): McpServer {
         }
         const header = `File: ${file.filename}${result.note ? `\nNote: ${result.note}` : ""}\n\n`;
         return { content: [{ type: "text" as const, text: header + page(result.text, offset ?? 0, max_chars ?? 40_000) }] };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "download_file",
+    {
+      title: "Download a course file",
+      description:
+        `Gets the file itself, not its text: returns a private download link that works for ${LINK_TTL_SECONDS / 60} minutes and saves the file under its own name when opened (give it to the student, e.g. to open or save a homework PDF). The link never contains the Moodle key. Set include_file to also get the file's bytes back as an embedded resource (files up to ${MAX_INLINE_FILE_BYTES / 1e6} MB), for a client that can save or attach it. Takes the same file_url or external link as read_file.`,
+      inputSchema: {
+        file_url: z.string().describe("A file_url or external link returned by get_course_contents, list_assignments, read_forums or search_files."),
+        include_file: z.boolean().optional().describe("Also return the file's bytes as an embedded resource (up to 5 MB)."),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ file_url, include_file }) => {
+      try {
+        if (!opts.publicOrigin) throw new MoodleError("Download links aren't available here.");
+        const file = moodle.isMoodleHost(file_url)
+          ? await moodle.downloadFile(file_url, MAX_FILE_BYTES)
+          : await downloadExternal(file_url, MAX_FILE_BYTES, { allowPrivate: process.env.ALLOW_HTTP_FOR_TESTS === "1" });
+        const link = makeDownloadLink(opts.publicOrigin, file_url, file.filename);
+        const info = {
+          filename: file.filename,
+          size_kb: Math.round(file.bytes.byteLength / 1024),
+          type: file.contentType,
+          download_url: link.url,
+          link_expires: israelTime(Math.floor(link.expires.getTime() / 1000)),
+        };
+        const content: ({ type: "text"; text: string } | { type: "resource"; resource: { uri: string; mimeType: string; blob: string } })[] = [
+          { type: "text", text: JSON.stringify(info, null, 1) },
+        ];
+        if (include_file) {
+          if (file.bytes.byteLength > MAX_INLINE_FILE_BYTES) {
+            content.push({ type: "text", text: `The file is ${(file.bytes.byteLength / 1e6).toFixed(1)} MB, too large to send back inline; use the download link.` });
+          } else {
+            content.push({ type: "resource", resource: { uri: link.url, mimeType: file.contentType || "application/octet-stream", blob: Buffer.from(file.bytes).toString("base64") } });
+          }
+        }
+        return { content };
       } catch (err) {
         return fail(err);
       }

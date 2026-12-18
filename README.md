@@ -10,7 +10,8 @@
 |---|---|
 | `list_courses` | הקורסים שאתה רשום אליהם |
 | `get_course_contents` | כל הנושאים, הפעילויות והקבצים בקורס |
-| `read_file` | קורא קובץ מהמודל: PDF, Word, PowerPoint, מחברות Jupyter, קוד, טקסט ותמונות קטנות |
+| `read_file` | קורא קובץ מהמודל או מאתר שהקורס מקשר אליו: PDF, Word, PowerPoint, zip, מחברות Jupyter, קוד, טקסט ותמונות קטנות |
+| `download_file` | מחזיר קישור הורדה פרטי לקובץ עצמו, שעובד שעה אחת (ואם מבקשים, גם את הקובץ עצמו, עד 5MB). הקישור לא מכיל את מפתח המודל |
 | `list_assignments` | מטלות, מועדי הגשה, הוראות, קבצים מצורפים והסטטוס שלך |
 | `upcoming_deadlines` | מה צריך להגיש או מה קורה בימים הקרובים, כולל אירועי לוח שנה כמו מבחנים |
 | `read_forums` | הודעות ופורומים של קורס |
@@ -71,4 +72,4 @@ npm test        # runs every tool against a fake Moodle, no real account needed
 npm run build
 ```
 
-The server is stateless Streamable HTTP (`app/mcp/[secret]/route.ts`). The Moodle token is only sent to the host in `MOODLE_URL`, and `read_file` accepts only that site's `pluginfile.php` links.
+The server is stateless Streamable HTTP (`app/mcp/[secret]/route.ts`). The Moodle token is only sent to the host in `MOODLE_URL`, and on that host `read_file` accepts only `pluginfile.php` links. Links to other sites are fetched without the token, with private network addresses refused. `download_file` links (`app/download/[name]/route.ts`) are signed with a key derived from `MCP_SECRET`, expire after an hour, and carry only the file's address; the server adds the token when it fetches the file.
