@@ -161,7 +161,7 @@ export function buildServer(moodle: Moodle): McpServer {
     {
       title: "Read a Moodle file",
       description:
-        "Downloads a course file and returns its text: PDF, Word (docx), PowerPoint (pptx), Jupyter notebooks, Python and other code or text files, and HTML pages. Small images come back as images. Long files come in parts; use offset to read on. Accepts a file_url from this Moodle site, or an external link that a course points to (external_links, or a link inside a description or page), such as lecture notes on a lecturer's own website or a public Google Drive file. Links that need a sign-in (SharePoint, OneDrive, Panopto) can't be read.",
+        "Downloads a course file and returns its text: PDF, Word (docx), PowerPoint (pptx), Jupyter notebooks, Python and other code or text files, zip bundles (the files inside are read one by one), and HTML pages (with every link on the page spelled out as a full address, so linked files can be read next). Small images come back as images. Long files come in parts; use offset to read on. Accepts a file_url from this Moodle site, or an external link that a course points to (external_links, or a link inside a description or page), such as lecture notes on a lecturer's own website or a public Google Drive file. Links that need a sign-in (SharePoint, OneDrive, Panopto) can't be read.",
       inputSchema: {
         file_url: z.string().describe("A file_url or external link returned by get_course_contents, list_assignments, read_forums or search_files."),
         offset: z.number().int().min(0).optional().describe("Character offset to start from, for reading a long file in parts."),
@@ -172,9 +172,9 @@ export function buildServer(moodle: Moodle): McpServer {
     async ({ file_url, offset, max_chars }) => {
       try {
         const file = moodle.isMoodleHost(file_url)
-          ? await moodle.downloadFile(file_url, MAX_FILE_BYTES)
+          ? { ...(await moodle.downloadFile(file_url, MAX_FILE_BYTES)), finalUrl: file_url }
           : await downloadExternal(file_url, MAX_FILE_BYTES, { allowPrivate: process.env.ALLOW_HTTP_FOR_TESTS === "1" });
-        const result = await extract(file.bytes, file.filename, file.contentType);
+        const result = await extract(file.bytes, file.filename, file.contentType, file.finalUrl);
         if (result.kind === "image") {
           return { content: [{ type: "image" as const, data: result.base64, mimeType: result.mimeType }] };
         }

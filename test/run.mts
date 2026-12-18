@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 
 const SECRET = "test-secret-0123456789abcdefghij";
 const TOKEN = "fake-token-for-tests";
+const JSZip = (await import("jszip")).default;
 
 // A one-page PDF with the text "Lecture one: vector spaces".
 const SAMPLE_PDF = Buffer.from(
@@ -70,6 +71,19 @@ const fake = createServer(async (req, res) => {
   if (url.pathname === "/external/lec_01.pdf") {
     res.setHeader("content-type", "application/pdf");
     return res.end(SAMPLE_PDF);
+  }
+  if (url.pathname === "/external/course/assignments/") {
+    res.setHeader("content-type", "text/html; charset=utf-8");
+    return res.end('<table><tr><td><a href="hw/hw1/ex1.zip">hw/hw1/ex1.zip</a></td></tr><tr><td><a href="#top">top</a> <a href="javascript:void(0)">menu</a></td></tr></table>');
+  }
+  if (url.pathname === "/external/course/assignments/hw/hw1/ex1.zip") {
+    const zip = new JSZip();
+    zip.file("ex1/ex1.pdf", SAMPLE_PDF);
+    zip.file("ex1/ex1_skeleton.py", "def add(a, b):\n    pass  # TODO\n");
+    zip.file("ex1/photo.png", Buffer.from([137, 80, 78, 71]));
+    zip.file("__MACOSX/ex1/._ex1.pdf", "junk");
+    res.setHeader("content-type", "application/zip");
+    return res.end(await zip.generateAsync({ type: "nodebuffer" }));
   }
   if (url.pathname === "/external/moved") {
     res.statusCode = 302;
@@ -253,6 +267,19 @@ await check("helpers: private addresses, Drive links, HTML links", async () => {
   for (const ip of ["8.8.8.8", "132.66.1.1", "2606:4700::1111"]) assert.ok(!ext.isPrivateAddress(ip), ip);
   assert.equal(ext.directDownloadUrl(new URL("https://drive.google.com/file/d/ABC123/view?usp=sharing")).toString(), "https://drive.google.com/uc?export=download&id=ABC123");
   assert.equal(htmlToText('<p>See <a href="https://x.org/notes.pdf">notes</a></p>'), "See notes (https://x.org/notes.pdf)");
+  assert.equal(htmlToText('<a href="lec_02.pdf">Lecture 2</a>', "https://x.org/la/index.html"), "Lecture 2 (https://x.org/la/lec_02.pdf)");
+  assert.equal(htmlToText('<a href="lec_02.pdf">Lecture 2</a>'), "Lecture 2");
+});
+await check("read_file spells out relative links on an external page", async () => {
+  const r = await call("read_file", { file_url: `http://127.0.0.1:${port}/external/course/assignments/` });
+  assert.ok(r.text.includes(`(http://127.0.0.1:${port}/external/course/assignments/hw/hw1/ex1.zip)`), r.text);
+  assert.ok(!r.text.includes("javascript:") && !r.text.includes("#top"), r.text);
+});
+await check("read_file reads the files inside a zip", async () => {
+  const r = await call("read_file", { file_url: `http://127.0.0.1:${port}/external/course/assignments/hw/hw1/ex1.zip` });
+  assert.ok(r.text.includes("Lecture one: vector spaces"), r.text);
+  assert.ok(r.text.includes("def add(a, b)"), r.text);
+  assert.ok(r.text.includes("1 file(s) inside") && !r.text.includes("__MACOSX"), r.text);
 });
 await check("external private-network links are refused outside tests", async () => {
   const ext = await import("../lib/external");

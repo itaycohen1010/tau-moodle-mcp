@@ -1,6 +1,21 @@
 // Turns downloaded Moodle files into text (or an image) the agent can read.
 
-export function htmlToText(html: string | null | undefined): string {
+/** Turns a link target into a full address, resolving relative links against the page they came from. */
+function linkTarget(href: string, baseUrl?: string): string | undefined {
+  const target = decodeEntities(href.trim());
+  if (/^(https?:|mailto:)/i.test(target)) return target;
+  if (!baseUrl || !target || target.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(target)) return undefined;
+  try {
+    const resolved = new URL(target, baseUrl);
+    if (resolved.protocol !== "https:" && resolved.protocol !== "http:") return undefined;
+    resolved.hash = "";
+    return resolved.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+export function htmlToText(html: string | null | undefined, baseUrl?: string): string {
   if (!html) return "";
   let s = html
     .replace(/<(script|style)[\s\S]*?<\/\1>/gi, "")
@@ -10,10 +25,10 @@ export function htmlToText(html: string | null | undefined): string {
     .replace(/<\/t[dh]>/gi, "\t")
     .replace(/<img[^>]*alt="([^"]*)"[^>]*>/gi, " [image: $1] ")
     // Keep link targets, so files linked from labels, pages and messages stay reachable.
-    .replace(/<a\b[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
+    .replace(/<a\b[^>]*?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi, (_m, dq?: string, sq?: string, bare?: string, inner = "") => {
       const label = inner.replace(/<[^>]+>/g, "").trim();
-      const target = href.trim();
-      if (!/^(https?:|mailto:)/i.test(target)) return label;
+      const target = linkTarget(dq ?? sq ?? bare ?? "", baseUrl);
+      if (!target) return label;
       return label && label !== target ? `${label} (${target})` : target;
     })
     .replace(/<[^>]+>/g, "");
@@ -52,7 +67,60 @@ const TEXT_EXTENSIONS = new Set([
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
 const MAX_IMAGE_BYTES = 3_000_000;
 
-export async function extract(bytes: Uint8Array, filename: string, contentType: string): Promise<Extracted> {
+const MAX_ZIP_ENTRIES = 60;
+const MAX_ZIP_UNPACKED_BYTES = 60_000_000;
+const MAX_ZIP_ENTRY_CHARS = 60_000;
+
+/** Reads the files inside a zip (an exercise bundle, say) one after another, skipping what can't be read as text. */
+async function extractZip(bytes: Uint8Array): Promise<Extracted> {
+  const JSZip = (await import("jszip")).default;
+  const zip = await JSZip.loadAsync(bytes);
+  const entries = Object.values(zip.files).filter(
+    (f) => !f.dir && !f.name.startsWith("__MACOSX/") && !f.name.split("/").pop()!.startsWith("."),
+  );
+  const listing = entries.map((f) => `- ${f.name}`).join("\n");
+  const parts: string[] = [`This zip holds ${entries.length} file(s):\n${listing}`];
+  let unpacked = 0;
+  let skipped = 0;
+  for (const entry of entries.slice(0, MAX_ZIP_ENTRIES)) {
+    const ext = entry.name.toLowerCase().split(".").pop() ?? "";
+    if (ext === "zip" || IMAGE_TYPES[ext]) { skipped++; continue; }
+    // The size the zip declares for this file, checked before unpacking it.
+    const declared = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0;
+    if (unpacked + declared > MAX_ZIP_UNPACKED_BYTES) {
+      parts.push("[Stopped here: the rest of the zip is too large to unpack.]");
+      break;
+    }
+    const data = await entry.async("uint8array");
+    unpacked += data.byteLength;
+    if (unpacked > MAX_ZIP_UNPACKED_BYTES) {
+      parts.push("[Stopped here: the rest of the zip is too large to unpack.]");
+      break;
+    }
+    let inner: Extracted;
+    try {
+      inner = await extract(data, entry.name, "application/octet-stream", undefined, true);
+    } catch {
+      skipped++;
+      continue;
+    }
+    if (inner.kind !== "text") { skipped++; continue; }
+    parts.push(`=== ${entry.name} ===\n${truncate(inner.text.trim(), MAX_ZIP_ENTRY_CHARS)}`);
+  }
+  const note = [
+    entries.length > MAX_ZIP_ENTRIES ? `Only the first ${MAX_ZIP_ENTRIES} files were read.` : "",
+    skipped ? `${skipped} file(s) inside (images, binaries or nested zips) weren't read.` : "",
+  ].filter(Boolean).join(" ") || undefined;
+  return { kind: "text", text: parts.join("\n\n"), note };
+}
+
+export async function extract(
+  bytes: Uint8Array,
+  filename: string,
+  contentType: string,
+  sourceUrl?: string,
+  insideZip = false,
+): Promise<Extracted> {
   const ext = filename.toLowerCase().split(".").pop() ?? "";
 
   if (ext === "pdf" || contentType === "application/pdf") {
@@ -102,7 +170,11 @@ export async function extract(bytes: Uint8Array, filename: string, contentType: 
   }
 
   if (ext === "html" || ext === "htm" || contentType === "text/html") {
-    return { kind: "text", text: htmlToText(new TextDecoder().decode(bytes)) };
+    return { kind: "text", text: htmlToText(new TextDecoder().decode(bytes), sourceUrl) };
+  }
+
+  if (!insideZip && (ext === "zip" || contentType === "application/zip" || contentType === "application/x-zip-compressed")) {
+    return extractZip(bytes);
   }
 
   if (TEXT_EXTENSIONS.has(ext) || contentType.startsWith("text/")) {
