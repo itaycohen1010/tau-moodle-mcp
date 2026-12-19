@@ -51,7 +51,7 @@ export function isPrivateAddress(ip: string): boolean {
   return v6 === "::" || v6 === "::1" || v6.startsWith("fc") || v6.startsWith("fd") || v6.startsWith("fe8") || v6.startsWith("fe9") || v6.startsWith("fea") || v6.startsWith("feb") || v6.startsWith("ff");
 }
 
-async function assertPublic(url: URL, allowPrivate: boolean): Promise<void> {
+export async function assertPublic(url: URL, allowPrivate: boolean): Promise<void> {
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new MoodleError("Only web links (http or https) can be read.");
   if (url.username || url.password) throw new MoodleError("Links with a user name or password in them are not read.");
   if (allowPrivate) return;

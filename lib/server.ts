@@ -4,6 +4,7 @@ import { Moodle, MoodleError } from "./moodle";
 import { extract, htmlToText, page, truncate } from "./extract";
 import { downloadExternal } from "./external";
 import { LINK_TTL_SECONDS, makeDownloadLink } from "./links";
+import { dateLines, openLtiActivity } from "./lti";
 
 const MAX_FILE_BYTES = 25_000_000;
 const MAX_INLINE_FILE_BYTES = 5_000_000;
@@ -12,7 +13,7 @@ const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: 
 // ---- Moodle response shapes (only the fields used here) ----
 interface Course { id: number; shortname: string; fullname: string; startdate?: number; enddate?: number; lastaccess?: number; progress?: number | null; hidden?: boolean }
 interface ContentFile { type: string; filename: string; filepath?: string; filesize?: number; fileurl?: string; timemodified?: number; mimetype?: string }
-interface Module { id: number; name: string; modname: string; url?: string; description?: string; uservisible?: boolean; contents?: ContentFile[]; dates?: { label: string; timestamp: number }[] }
+interface Module { id: number; instance?: number; name: string; modname: string; url?: string; description?: string; uservisible?: boolean; contents?: ContentFile[]; dates?: { label: string; timestamp: number }[] }
 interface Section { id: number; name: string; section: number; summary?: string; uservisible?: boolean; modules: Module[] }
 interface Assignment { id: number; cmid: number; course: number; name: string; duedate: number; cutoffdate?: number; allowsubmissionsfromdate?: number; intro?: string; introattachments?: ContentFile[] }
 interface ForumInfo { id: number; course: number; type: string; name: string; cmid?: number; numdiscussions?: number }
@@ -66,8 +67,20 @@ async function currentCourses(m: Moodle, includePast: boolean): Promise<Course[]
   const { userid } = await m.siteInfo();
   const courses = await m.call<Course[]>("core_enrol_get_users_courses", { userid });
   if (includePast) return courses;
-  const cutoff = Date.now() / 1000 - 30 * 86400;
-  return courses.filter((c) => !c.enddate || c.enddate > cutoff);
+  const now = Date.now() / 1000;
+  const cutoff = now - 30 * 86400;
+  // Some courses carry an end date that has passed while they still run, so a course also counts
+  // as current when the student opened it lately or it has something due ahead.
+  const withDeadlines = new Set<number>();
+  try {
+    const due = await m.call<{ events: { course?: { id: number } }[] }>("core_calendar_get_action_events_by_timesort", {
+      timesortfrom: Math.floor(now), limitnum: 50, limittononsuspendedevents: true,
+    });
+    for (const e of due.events) if (e.course?.id) withDeadlines.add(e.course.id);
+  } catch {
+    // Without deadlines, the dates alone decide.
+  }
+  return courses.filter((c) => !c.enddate || c.enddate > cutoff || (c.lastaccess ?? 0) > cutoff || withDeadlines.has(c.id));
 }
 
 function moduleEntry(mod: Module) {
@@ -106,7 +119,7 @@ export function buildServer(moodle: Moodle, opts: { publicOrigin?: string } = {}
     "list_courses",
     {
       title: "List my courses",
-      description: "Lists the courses the student is enrolled in on Moodle, with course ids for the other tools. By default only current courses (ended less than 30 days ago or no end date).",
+      description: "Lists the courses the student is enrolled in on Moodle, with course ids for the other tools. By default only current courses: no end date or ended less than 30 days ago, opened in the last 30 days, or with something due ahead.",
       inputSchema: { include_past: z.boolean().optional().describe("Also list courses that ended more than 30 days ago.") },
       annotations: READ_ONLY,
     },
@@ -228,6 +241,46 @@ export function buildServer(moodle: Moodle, opts: { publicOrigin?: string } = {}
           }
         }
         return { content };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "get_webwork_dates",
+    {
+      title: "WebWork and other external exercises",
+      description:
+        "For exercises that run in an outside system linked from Moodle (type lti, such as WebWork), Moodle holds no due dates. This opens each such exercise as the student, the same way tapping it in the Moodle app does, and returns the lines of its page that give dates (due, open, close) plus the start of the page. It only views the page and submits nothing. Give a course_id, and optionally one module_id from get_course_contents.",
+      inputSchema: {
+        course_id: z.number().int().describe("Course id from list_courses."),
+        module_id: z.number().int().optional().describe("Only this activity (module_id of an lti item in get_course_contents)."),
+      },
+      annotations: { ...READ_ONLY, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ course_id, module_id }) => {
+      try {
+        const sections = await moodle.call<Section[]>("core_course_get_contents", { courseid: course_id });
+        const ltis = sections
+          .flatMap((s) => s.modules)
+          .filter((mod) => mod.modname === "lti" && mod.uservisible !== false && mod.instance && (!module_id || mod.id === module_id));
+        if (ltis.length === 0) return json({ note: "This course has no external (lti) exercises" + (module_id ? " with that module_id." : ".") });
+        const results = await inBatches(ltis.slice(0, 20), 4, async (mod) => {
+          try {
+            const page = await openLtiActivity(moodle, mod.instance!, { allowPrivate: process.env.ALLOW_HTTP_FOR_TESTS === "1" });
+            const dates = dateLines(page.text);
+            return compact({
+              module_id: mod.id,
+              name: mod.name,
+              dates,
+              page_start: dates.length ? undefined : truncate(page.text.replace(/\n{2,}/g, "\n"), 700),
+            });
+          } catch (err) {
+            return { module_id: mod.id, name: mod.name, error: err instanceof MoodleError ? err.message : `Could not open it (${(err as Error)?.name ?? "error"}).` };
+          }
+        });
+        return json(results);
       } catch (err) {
         return fail(err);
       }
@@ -445,7 +498,7 @@ export function buildServer(moodle: Moodle, opts: { publicOrigin?: string } = {}
         const items = res.usergrades[0]?.gradeitems ?? [];
         return json(
           items.map((g) =>
-            compact({ item: g.itemtype === "course" ? "Course total" : g.itemname, grade: g.gradeformatted && g.gradeformatted !== "-" ? g.gradeformatted : undefined, range: g.rangeformatted, percent: g.percentageformatted && g.percentageformatted !== "-" ? g.percentageformatted : undefined, feedback: g.feedback ? truncate(htmlToText(g.feedback), 800) : undefined }),
+            compact({ item: g.itemtype === "course" ? "Course total" : g.itemname, grade: g.gradeformatted && g.gradeformatted !== "-" ? g.gradeformatted : undefined, range: g.rangeformatted ? htmlToText(g.rangeformatted) : undefined, percent: g.percentageformatted && g.percentageformatted !== "-" ? g.percentageformatted : undefined, feedback: g.feedback ? truncate(htmlToText(g.feedback), 800) : undefined }),
           ),
         );
       } catch (err) {

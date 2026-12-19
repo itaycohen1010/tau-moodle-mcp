@@ -38,6 +38,7 @@ const fake = createServer(async (req, res) => {
         return send([
           { id: 101, shortname: "MECH", fullname: "מכניקה", startdate: 1790000000, enddate: 0 },
           { id: 99, shortname: "OLD", fullname: "Old course", enddate: 1600000000 },
+          { id: 102, shortname: "CALC", fullname: "חדו\"א עם תאריך סיום ישן", enddate: 1600000000 },
         ]);
       case "core_course_get_contents":
         return send([
@@ -46,6 +47,7 @@ const fake = createServer(async (req, res) => {
               { type: "file", filename: "lecture1.py", filesize: 30, fileurl: `${base}/webservice/pluginfile.php/1/mod_resource/content/1/lecture1.py?forcedownload=1`, timemodified: 1790000000, mimetype: "text/x-python" },
             ] },
             { id: 502, name: "תרגיל 1", modname: "assign", url: `${base}/mod/assign/view.php?id=502` },
+            { id: 503, instance: 40, name: "WebWork 1", modname: "lti", url: `${base}/mod/lti/view.php?id=503` },
           ] },
         ]);
       case "mod_assign_get_assignments":
@@ -54,7 +56,7 @@ const fake = createServer(async (req, res) => {
       case "mod_assign_get_submission_status":
         return send({ lastattempt: { submission: { status: "new" }, gradingstatus: "notgraded" } });
       case "core_calendar_get_action_events_by_timesort":
-        return send({ events: [{ id: 1, name: "תרגיל 1 is due", timesort: Math.floor(Date.now() / 1000) + 3600, modulename: "assign", course: { fullname: "מכניקה" } }] });
+        return send({ events: [{ id: 1, name: "תרגיל 1 is due", timesort: Math.floor(Date.now() / 1000) + 3600, modulename: "assign", course: { id: 101, fullname: "מכניקה" } }, { id: 3, name: "גיליון 8 is due", timesort: Math.floor(Date.now() / 1000) + 7200, modulename: "assign", course: { id: 102, fullname: "חדו\"א" } }] });
       case "core_calendar_get_calendar_events":
         assert.equal(p.get("events[courseids][0]"), "101");
         return send({ events: [{ id: 2, name: "Midterm", timestart: Math.floor(Date.now() / 1000) + 7200, eventtype: "course" }] });
@@ -64,6 +66,9 @@ const fake = createServer(async (req, res) => {
         return send({ discussions: [{ discussion: 77, name: "Welcome", message: "<p>Hello</p>", userfullname: "Lecturer", created: 1790000000 }] });
       case "gradereport_user_get_grade_items":
         return send({ usergrades: [{ gradeitems: [{ itemname: "תרגיל 1", itemtype: "mod", gradeformatted: "95.00", rangeformatted: "0–100" }] }] });
+      case "mod_lti_get_tool_launch_data":
+        assert.equal(p.get("toolid"), "40");
+        return send({ endpoint: `http://127.0.0.1:${(fake.address() as AddressInfo).port}/webwork/launch`, parameters: [{ name: "user_id", value: "7" }, { name: "oauth_signature", value: "sig" }] });
       default:
         return send({ exception: "x", errorcode: "notimplemented", message: p.get("wsfunction") });
     }
@@ -84,6 +89,22 @@ const fake = createServer(async (req, res) => {
     zip.file("__MACOSX/ex1/._ex1.pdf", "junk");
     res.setHeader("content-type", "application/zip");
     return res.end(await zip.generateAsync({ type: "nodebuffer" }));
+  }
+  if (url.pathname === "/webwork/launch") {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    assert.equal(req.method, "POST");
+    assert.ok(!raw.includes(TOKEN));
+    assert.equal(new URLSearchParams(raw).get("oauth_signature"), "sig");
+    res.statusCode = 302;
+    res.setHeader("set-cookie", "WeBWorKSession=abc; Path=/; HttpOnly");
+    res.setHeader("location", "/webwork/calc/set1/");
+    return res.end();
+  }
+  if (url.pathname === "/webwork/calc/set1/") {
+    if (req.headers.cookie !== "WeBWorKSession=abc") { res.statusCode = 403; return res.end("no session"); }
+    res.setHeader("content-type", "text/html");
+    return res.end("<h1>set1</h1><p>This homework set opened 11/01/2026 at 08:00am IST.</p><p>Due 12/20/2026 at 11:59pm IST.</p><p>Problem 1</p>");
   }
   if (url.pathname === "/external/moved") {
     res.statusCode = 302;
@@ -153,15 +174,16 @@ await check("initialize", async () => {
   assert.equal(r.status, 200);
   assert.equal((r.body as any).result.serverInfo.name, "tau-moodle");
 });
-await check("tools/list has 9 read-only tools", async () => {
+await check("tools/list has 10 read-only tools", async () => {
   const r = await rpc("tools/list");
   const tools = (r.body as any).result.tools as { name: string; annotations?: { readOnlyHint?: boolean } }[];
-  assert.deepEqual(tools.map((t) => t.name).sort(), ["download_file", "get_course_contents", "get_grades", "list_assignments", "list_courses", "read_file", "read_forums", "search_files", "upcoming_deadlines"]);
+  assert.deepEqual(tools.map((t) => t.name).sort(), ["download_file", "get_course_contents", "get_grades", "get_webwork_dates", "list_assignments", "list_courses", "read_file", "read_forums", "search_files", "upcoming_deadlines"]);
   assert.ok(tools.every((t) => t.annotations?.readOnlyHint === true));
 });
 await check("list_courses hides old courses", async () => {
   const r = await call("list_courses");
   assert.ok(r.text.includes("מכניקה") && !r.text.includes("Old course"), r.text);
+  assert.ok(r.text.includes("חדו"), "a course with something due ahead stays listed: " + r.text);
 });
 await check("get_course_contents lists files without the token", async () => {
   const r = await call("get_course_contents", { course_id: 101 });
@@ -321,6 +343,15 @@ await check("tampered or expired download links are refused", async () => {
   const old = new URL(links.makeDownloadLink("http://localhost", `http://127.0.0.1:${port}/external/lec_01.pdf`, "a.pdf", Date.now() - 2 * 3600_000).url);
   assert.equal((await download.GET(new Request(old.toString()))).status, 410);
   assert.equal((await download.GET(new Request("http://localhost/download/a.pdf"))).status, 403);
+});
+await check("get_webwork_dates opens the WebWork set and finds its dates", async () => {
+  const r = await call("get_webwork_dates", { course_id: 101 });
+  assert.ok(r.text.includes("Due 12/20/2026 at 11:59pm IST") && r.text.includes("opened 11/01/2026"), r.text);
+  assert.ok(!r.text.includes("Problem 1"), r.text);
+});
+await check("dateLines keeps only lines with dates", async () => {
+  const { dateLines } = await import("../lib/lti");
+  assert.deepEqual(dateLines("Welcome\nThis set closes on Dec 20 at 11:59pm\nScore: 3/10\nמועד הגשה: 27.12.2026"), ["This set closes on Dec 20 at 11:59pm", "מועד הגשה: 27.12.2026"]);
 });
 await check("external private-network links are refused outside tests", async () => {
   const ext = await import("../lib/external");
