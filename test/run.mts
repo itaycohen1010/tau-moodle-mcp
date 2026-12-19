@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 const SECRET = "test-secret-0123456789abcdefghij";
 const TOKEN = "fake-token-for-tests";
 const JSZip = (await import("jszip")).default;
+let zoomLaunched = false;
 
 // A one-page PDF with the text "Lecture one: vector spaces".
 const SAMPLE_PDF = Buffer.from(
@@ -48,6 +49,8 @@ const fake = createServer(async (req, res) => {
             ] },
             { id: 502, name: "תרגיל 1", modname: "assign", url: `${base}/mod/assign/view.php?id=502` },
             { id: 503, instance: 40, name: "WebWork 1", modname: "lti", url: `${base}/mod/lti/view.php?id=503` },
+            { id: 504, instance: 41, name: "ZOOM", modname: "lti", url: `${base}/mod/lti/view.php?id=504` },
+            { id: 505, instance: 42, name: "WebWork 2", modname: "lti", url: `${base}/mod/lti/view.php?id=505` },
           ] },
         ]);
       case "mod_assign_get_assignments":
@@ -67,8 +70,12 @@ const fake = createServer(async (req, res) => {
       case "gradereport_user_get_grade_items":
         return send({ usergrades: [{ gradeitems: [{ itemname: "תרגיל 1", itemtype: "mod", gradeformatted: "95.00", rangeformatted: "0–100" }] }] });
       case "mod_lti_get_tool_launch_data":
-        assert.equal(p.get("toolid"), "40");
-        return send({ endpoint: `http://127.0.0.1:${(fake.address() as AddressInfo).port}/webwork/launch`, parameters: [{ name: "user_id", value: "7" }, { name: "oauth_signature", value: "sig" }] });
+      {
+        const tools: Record<string, string> = { "40": "/webwork2/calc", "41": "/zoom/launch", "42": "/webwork2/broken" };
+        const path = tools[p.get("toolid") ?? ""];
+        assert.ok(path, "unknown toolid");
+        return send({ endpoint: `http://127.0.0.1:${(fake.address() as AddressInfo).port}${path}`, parameters: [{ name: "lti_version", value: "LTI-1p0" }, { name: "lti_message_type", value: "basic-lti-launch-request" }, { name: "user_id", value: "7" }, { name: "oauth_signature", value: "sig" }] });
+      }
       default:
         return send({ exception: "x", errorcode: "notimplemented", message: p.get("wsfunction") });
     }
@@ -90,21 +97,42 @@ const fake = createServer(async (req, res) => {
     res.setHeader("content-type", "application/zip");
     return res.end(await zip.generateAsync({ type: "nodebuffer" }));
   }
-  if (url.pathname === "/webwork/launch") {
-    let raw = "";
-    for await (const chunk of req) raw += chunk;
-    assert.equal(req.method, "POST");
-    assert.ok(!raw.includes(TOKEN));
-    assert.equal(new URLSearchParams(raw).get("oauth_signature"), "sig");
-    res.statusCode = 302;
-    res.setHeader("set-cookie", "WeBWorKSession=abc; Path=/; HttpOnly");
-    res.setHeader("location", "/webwork/calc/set1/");
+  if (url.pathname.startsWith("/zoom/")) {
+    zoomLaunched = true;
+    return send("zoom");
+  }
+  if (url.pathname === "/webwork2/calc") {
+    // Adds the trailing slash the way some servers do, keeping the POST.
+    res.statusCode = 308;
+    res.setHeader("location", "/webwork2/calc/");
     return res.end();
   }
-  if (url.pathname === "/webwork/calc/set1/") {
+  if (url.pathname === "/webwork2/calc/" && req.method === "POST") {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    assert.ok(!raw.includes(TOKEN));
+    if (new URLSearchParams(raw).get("oauth_signature") !== "sig") { res.setHeader("content-type", "text/html"); return res.end('<form><input name="user"><input type="password" name="passwd"></form>'); }
+    // A page that only posts a hidden form onward, as some tools do after a launch.
+    res.setHeader("content-type", "text/html");
+    return res.end('<body onload="document.forms[0].submit()"><form action="/webwork2/calc/session" method="post"><input type="hidden" name="key" value="k1"><input type="submit" value="Continue"></form></body>');
+  }
+  if (url.pathname === "/webwork2/calc/session" && req.method === "POST") {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    assert.equal(new URLSearchParams(raw).get("key"), "k1");
+    res.statusCode = 302;
+    res.setHeader("set-cookie", "WeBWorKSession=abc; Path=/; HttpOnly; Secure");
+    res.setHeader("location", "/webwork2/calc/set1/");
+    return res.end();
+  }
+  if (url.pathname === "/webwork2/calc/set1/") {
     if (req.headers.cookie !== "WeBWorKSession=abc") { res.statusCode = 403; return res.end("no session"); }
     res.setHeader("content-type", "text/html");
     return res.end("<h1>set1</h1><p>This homework set opened 11/01/2026 at 08:00am IST.</p><p>Due 12/20/2026 at 11:59pm IST.</p><p>Problem 1</p>");
+  }
+  if (url.pathname === "/webwork2/broken") {
+    res.setHeader("content-type", "text/html");
+    return res.end('<p>You are not logged in.</p><form method="post"><input name="user"><input type="password" name="passwd"></form>');
   }
   if (url.pathname === "/external/moved") {
     res.statusCode = 302;
@@ -348,6 +376,8 @@ await check("get_webwork_dates opens the WebWork set and finds its dates", async
   const r = await call("get_webwork_dates", { course_id: 101 });
   assert.ok(r.text.includes("Due 12/20/2026 at 11:59pm IST") && r.text.includes("opened 11/01/2026"), r.text);
   assert.ok(!r.text.includes("Problem 1"), r.text);
+  assert.ok(!r.text.includes("ZOOM") && !zoomLaunched, "Zoom must not be launched: " + r.text);
+  assert.ok(r.text.includes("did not accept the launch") && r.text.includes("LTI-1p0") && r.text.includes("POST /webwork2/broken -> 200"), r.text);
 });
 await check("dateLines keeps only lines with dates", async () => {
   const { dateLines } = await import("../lib/lti");

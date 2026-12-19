@@ -250,9 +250,9 @@ export function buildServer(moodle: Moodle, opts: { publicOrigin?: string } = {}
   server.registerTool(
     "get_webwork_dates",
     {
-      title: "WebWork and other external exercises",
+      title: "WebWork due dates",
       description:
-        "For exercises that run in an outside system linked from Moodle (type lti, such as WebWork), Moodle holds no due dates. This opens each such exercise as the student, the same way tapping it in the Moodle app does, and returns the lines of its page that give dates (due, open, close) plus the start of the page. It only views the page and submits nothing. Give a course_id, and optionally one module_id from get_course_contents.",
+        "WebWork exercises run outside Moodle (type lti), and Moodle holds no due dates for them. This opens each WebWork exercise as the student, the same way tapping it in the Moodle app does, and returns the lines of its page that give dates (due, open, close) plus the start of the page. It only views the page and submits nothing. Give a course_id, and optionally one module_id from get_course_contents.",
       inputSchema: {
         course_id: z.number().int().describe("Course id from list_courses."),
         module_id: z.number().int().optional().describe("Only this activity (module_id of an lti item in get_course_contents)."),
@@ -268,7 +268,8 @@ export function buildServer(moodle: Moodle, opts: { publicOrigin?: string } = {}
         if (ltis.length === 0) return json({ note: "This course has no external (lti) exercises" + (module_id ? " with that module_id." : ".") });
         const results = await inBatches(ltis.slice(0, 20), 4, async (mod) => {
           try {
-            const page = await openLtiActivity(moodle, mod.instance!, { allowPrivate: process.env.ALLOW_HTTP_FOR_TESTS === "1" });
+            const page = await openLtiActivity(moodle, mod.instance!, { allowPrivate: process.env.ALLOW_HTTP_FOR_TESTS === "1", onlyTools: /webwork/i });
+            if (!page) return undefined;
             const dates = dateLines(page.text);
             return compact({
               module_id: mod.id,
@@ -280,7 +281,9 @@ export function buildServer(moodle: Moodle, opts: { publicOrigin?: string } = {}
             return { module_id: mod.id, name: mod.name, error: err instanceof MoodleError ? err.message : `Could not open it (${(err as Error)?.name ?? "error"}).` };
           }
         });
-        return json(results);
+        const found = results.filter((r) => r !== undefined);
+        if (found.length === 0) return json({ note: "None of this course's external exercises is a WebWork exercise." });
+        return json(found);
       } catch (err) {
         return fail(err);
       }
