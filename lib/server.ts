@@ -4,7 +4,6 @@ import { Moodle, MoodleError } from "./moodle";
 import { extract, htmlToText, page, truncate } from "./extract";
 import { downloadExternal } from "./external";
 import { LINK_TTL_SECONDS, makeDownloadLink } from "./links";
-import { dateLines, openLtiActivity } from "./lti";
 
 const MAX_FILE_BYTES = 25_000_000;
 const MAX_INLINE_FILE_BYTES = 5_000_000;
@@ -241,49 +240,6 @@ export function buildServer(moodle: Moodle, opts: { publicOrigin?: string } = {}
           }
         }
         return { content };
-      } catch (err) {
-        return fail(err);
-      }
-    },
-  );
-
-  server.registerTool(
-    "get_webwork_dates",
-    {
-      title: "WebWork due dates",
-      description:
-        "WebWork exercises run outside Moodle (type lti), and Moodle holds no due dates for them. This opens each WebWork exercise as the student, the same way tapping it in the Moodle app does, and returns the lines of its page that give dates (due, open, close) plus the start of the page. It only views the page and submits nothing. Give a course_id, and optionally one module_id from get_course_contents.",
-      inputSchema: {
-        course_id: z.number().int().describe("Course id from list_courses."),
-        module_id: z.number().int().optional().describe("Only this activity (module_id of an lti item in get_course_contents)."),
-      },
-      annotations: { ...READ_ONLY, idempotentHint: false, openWorldHint: true },
-    },
-    async ({ course_id, module_id }) => {
-      try {
-        const sections = await moodle.call<Section[]>("core_course_get_contents", { courseid: course_id });
-        const ltis = sections
-          .flatMap((s) => s.modules)
-          .filter((mod) => mod.modname === "lti" && mod.uservisible !== false && mod.instance && (!module_id || mod.id === module_id));
-        if (ltis.length === 0) return json({ note: "This course has no external (lti) exercises" + (module_id ? " with that module_id." : ".") });
-        const results = await inBatches(ltis.slice(0, 20), 4, async (mod) => {
-          try {
-            const page = await openLtiActivity(moodle, mod.instance!, { allowPrivate: process.env.ALLOW_HTTP_FOR_TESTS === "1", onlyTools: /webwork/i });
-            if (!page) return undefined;
-            const dates = dateLines(page.text);
-            return compact({
-              module_id: mod.id,
-              name: mod.name,
-              dates,
-              page_start: dates.length ? undefined : truncate(page.text.replace(/\n{2,}/g, "\n"), 700),
-            });
-          } catch (err) {
-            return { module_id: mod.id, name: mod.name, error: err instanceof MoodleError ? err.message : `Could not open it (${(err as Error)?.name ?? "error"}).` };
-          }
-        });
-        const found = results.filter((r) => r !== undefined);
-        if (found.length === 0) return json({ note: "None of this course's external exercises is a WebWork exercise." });
-        return json(found);
       } catch (err) {
         return fail(err);
       }

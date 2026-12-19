@@ -202,10 +202,10 @@ await check("initialize", async () => {
   assert.equal(r.status, 200);
   assert.equal((r.body as any).result.serverInfo.name, "tau-moodle");
 });
-await check("tools/list has 10 read-only tools", async () => {
+await check("tools/list has 9 read-only tools", async () => {
   const r = await rpc("tools/list");
   const tools = (r.body as any).result.tools as { name: string; annotations?: { readOnlyHint?: boolean } }[];
-  assert.deepEqual(tools.map((t) => t.name).sort(), ["download_file", "get_course_contents", "get_grades", "get_webwork_dates", "list_assignments", "list_courses", "read_file", "read_forums", "search_files", "upcoming_deadlines"]);
+  assert.deepEqual(tools.map((t) => t.name).sort(), ["download_file", "get_course_contents", "get_grades", "list_assignments", "list_courses", "read_file", "read_forums", "search_files", "upcoming_deadlines"]);
   assert.ok(tools.every((t) => t.annotations?.readOnlyHint === true));
 });
 await check("list_courses hides old courses", async () => {
@@ -371,17 +371,6 @@ await check("tampered or expired download links are refused", async () => {
   const old = new URL(links.makeDownloadLink("http://localhost", `http://127.0.0.1:${port}/external/lec_01.pdf`, "a.pdf", Date.now() - 2 * 3600_000).url);
   assert.equal((await download.GET(new Request(old.toString()))).status, 410);
   assert.equal((await download.GET(new Request("http://localhost/download/a.pdf"))).status, 403);
-});
-await check("get_webwork_dates opens the WebWork set and finds its dates", async () => {
-  const r = await call("get_webwork_dates", { course_id: 101 });
-  assert.ok(r.text.includes("Due 12/20/2026 at 11:59pm IST") && r.text.includes("opened 11/01/2026"), r.text);
-  assert.ok(!r.text.includes("Problem 1"), r.text);
-  assert.ok(!r.text.includes("ZOOM") && !zoomLaunched, "Zoom must not be launched: " + r.text);
-  assert.ok(r.text.includes("did not accept the launch") && r.text.includes("LTI-1p0") && r.text.includes("POST /webwork2/broken -> 200"), r.text);
-});
-await check("dateLines keeps only lines with dates", async () => {
-  const { dateLines } = await import("../lib/lti");
-  assert.deepEqual(dateLines("Welcome\nThis set closes on Dec 20 at 11:59pm\nScore: 3/10\nמועד הגשה: 27.12.2026"), ["This set closes on Dec 20 at 11:59pm", "מועד הגשה: 27.12.2026"]);
 });
 await check("external private-network links are refused outside tests", async () => {
   const ext = await import("../lib/external");
